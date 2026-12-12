@@ -1,0 +1,55 @@
+name: Vaminjast external watchdog
+on:
+  schedule:
+    - cron: '2-59/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      test_alert:
+        description: Send one setup test notification
+        type: boolean
+        default: false
+      drill:
+        description: Simulate an outage and recovery, without interrupting the website
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: vaminjast-external-monitor
+  cancel-in-progress: false
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .uptime
+          key: uptime-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: uptime-state-
+      - name: Configure private Telegram destination
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python3 - <<'PY'
+          import os,json,pathlib
+          token=os.environ.get('TELEGRAM_BOT_TOKEN');chat=os.environ.get('TELEGRAM_CHAT_ID')
+          if not token or not chat:raise SystemExit('Telegram secrets are not configured')
+          path=pathlib.Path(os.environ['RUNNER_TEMP'])/'telegram-monitor.json'
+          path.write_text(json.dumps({'botToken':token,'chatId':chat}));path.chmod(0o600)
+          PY
+      - name: Check public website, catalogue and login contract
+        run: python3 monitor.py --external --state-dir .uptime --config "$RUNNER_TEMP/telegram-monitor.json"
+      - name: Send setup test only when requested
+        if: github.event_name == 'workflow_dispatch' && inputs.test_alert
+        run: python3 monitor.py --external --state-dir .uptime --config "$RUNNER_TEMP/telegram-monitor.json" --test-alert
+      - name: Test alert transitions without touching production
+        if: github.event_name == 'workflow_dispatch' && inputs.drill
+        run: python3 monitor.py --external --state-dir .drill --config "$RUNNER_TEMP/telegram-monitor.json" --drill
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: always()
+        with:
+          path: .uptime
+          key: uptime-state-${{ github.run_id }}-${{ github.run_attempt }}
